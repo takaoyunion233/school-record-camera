@@ -1,0 +1,356 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>学校記録カメラ v0.6</title>
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;padding:16px;
+  background:#eef3f7;color:#17324b;
+  font-family:system-ui,sans-serif;
+}
+main{
+  max-width:600px;margin:auto;
+  background:white;padding:20px;
+  border-radius:16px;
+}
+h1{text-align:center;font-size:25px}
+p{text-align:center}
+input,button{
+  width:100%;padding:16px;
+  margin:6px 0;font-size:17px;
+  border-radius:10px;
+}
+input{border:1px solid #aaa}
+button{
+  background:#185a92;color:white;
+  border:none;font-weight:bold;
+}
+button:disabled{opacity:.4}
+video,canvas{
+  width:100%;background:#111;
+  border-radius:12px;margin:8px 0;
+}
+#send{background:#16803c}
+#stop{background:#a33939}
+#status{
+  font-weight:bold;
+  overflow-wrap:anywhere;
+}
+.note{font-size:14px;color:#666}
+.connected{
+  color:#16803c;
+  font-size:14px;
+  font-weight:bold;
+}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>学校記録カメラ</h1>
+<p>v0.6 実証実験版</p>
+
+<p class="connected">
+送信先：学校共有ドライブ（設定済み）
+</p>
+
+<input id="key" type="password"
+  placeholder="アクセスキーを貼り付け"
+  autocomplete="off"
+  autocapitalize="none"
+  spellcheck="false">
+
+<video id="video" autoplay
+  playsinline muted hidden></video>
+
+<canvas id="canvas" hidden></canvas>
+
+<button id="start">カメラを起動</button>
+<button id="capture" disabled>撮影する</button>
+<button id="send" disabled>共有ドライブへ送信</button>
+<button id="discard" disabled>写真を破棄</button>
+<button id="stop">終了・カメラ停止</button>
+
+<p id="status" role="status"
+  aria-live="polite">
+アクセスキーを入力してください。
+</p>
+
+<p class="note">
+実証実験用・物品のみ撮影してください。<br>
+写真アプリへの保存処理は行いません。<br>
+アクセスキーは永続保存しません。<br>
+端末の一時データの完全消去は保証できません。
+</p>
+</main>
+
+<script>
+'use strict';
+
+const GAS_URL =
+'https://script.google.com/a/macros/g.bears.ed.jp/s/AKfycbw2FliCm2mYKVpUYnEeF54-4euI_ZRXQsHc1yO-I9p9t1aH_yi_a7EdVNbZkjz72LeBCQ/exec';
+
+const $ = id => document.getElementById(id);
+const video = $('video');
+const canvas = $('canvas');
+
+let stream = null;
+let image = '';
+let epoch = 0;
+let sending = false;
+let starting = false;
+
+function status(message){
+  $('status').textContent = message;
+}
+
+function update(){
+  $('start').disabled =
+    !!stream || sending || starting;
+
+  $('capture').disabled =
+    !stream || !video.videoWidth || sending;
+
+  $('send').disabled = !image || sending;
+  $('discard').disabled = !image || sending;
+  $('key').disabled = sending;
+}
+
+function stopCamera(){
+  epoch++;
+  starting = false;
+
+  if(stream){
+    stream.getTracks().forEach(t => t.stop());
+  }
+
+  stream = null;
+  video.srcObject = null;
+  video.hidden = true;
+  update();
+}
+
+function clearPhoto(){
+  image = '';
+  canvas.width = 1;
+  canvas.height = 1;
+  canvas.hidden = true;
+  update();
+}
+
+function reset(){
+  stopCamera();
+  clearPhoto();
+  $('key').value = '';
+  sending = false;
+  update();
+}
+
+$('start').onclick = async () => {
+
+  if($('key').value.trim().length < 32){
+    status('アクセスキーを貼り付けてください。');
+    return;
+  }
+
+  clearPhoto();
+
+  const current = ++epoch;
+  starting = true;
+  update();
+
+  try{
+
+    if(!navigator.mediaDevices?.getUserMedia){
+      throw new Error('カメラ非対応');
+    }
+
+    const opened =
+      await navigator.mediaDevices.getUserMedia({
+        video:{
+          facingMode:{ideal:'environment'},
+          width:{ideal:1920},
+          height:{ideal:1080}
+        },
+        audio:false
+      });
+
+    if(current !== epoch){
+      opened.getTracks().forEach(t => t.stop());
+      return;
+    }
+
+    stream = opened;
+    video.srcObject = stream;
+    video.hidden = false;
+
+    await video.play();
+
+    if(current !== epoch) return;
+
+    starting = false;
+    status('カメラ起動成功');
+    update();
+
+  }catch(error){
+
+    if(current !== epoch) return;
+
+    stopCamera();
+    status('起動失敗：' + error.message);
+  }
+};
+
+video.onloadedmetadata = update;
+
+$('capture').onclick = () => {
+
+  if(!stream || !video.videoWidth) return;
+
+  const scale = Math.min(
+    1,
+    1600 / Math.max(
+      video.videoWidth,
+      video.videoHeight
+    )
+  );
+
+  canvas.width =
+    Math.round(video.videoWidth * scale);
+
+  canvas.height =
+    Math.round(video.videoHeight * scale);
+
+  canvas.getContext('2d').drawImage(
+    video,0,0,canvas.width,canvas.height
+  );
+
+  image = canvas.toDataURL('image/jpeg',0.8);
+  canvas.hidden = false;
+
+  stopCamera();
+
+  status(
+    '撮影完了。物品だけが写っていることを確認してください。'
+  );
+
+  update();
+};
+
+$('discard').onclick = () => {
+  clearPhoto();
+  status('写真を破棄しました。');
+};
+
+$('stop').onclick = () => {
+  reset();
+  status('終了しました。アクセスキーも消去しました。');
+};
+
+$('send').onclick = () => {
+
+  if(!image || sending) return;
+
+  const key = $('key').value.trim();
+
+  if(key.length < 32){
+    status('アクセスキーを確認してください。');
+    return;
+  }
+
+  if(image.length > 7000000){
+    status('画像サイズが大きすぎます。');
+    return;
+  }
+
+  if(!confirm(
+    '物品だけが写っていますか？学校の共有ドライブへ送信します。'
+  )) return;
+
+  sending = true;
+  update();
+
+  const form = document.createElement('form');
+
+  form.method = 'POST';
+  form.action = GAS_URL;
+  form.target = '_top';
+  form.autocomplete = 'off';
+  form.hidden = true;
+
+  const data = {
+    mode:'photo_upload',
+    key:key,
+    image:image
+  };
+
+  for(const [name,value] of Object.entries(data)){
+
+    const input = document.createElement('input');
+
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value;
+
+    form.appendChild(input);
+  }
+
+  document.body.appendChild(form);
+
+  stopCamera();
+
+  status(
+    '送信中です。次の画面で保存結果を確認してください。'
+  );
+
+  try{
+    form.submit();
+
+  }catch(error){
+
+    form.remove();
+    sending = false;
+    update();
+
+    status(
+      '送信を開始できませんでした。'
+    );
+  }
+};
+
+window.addEventListener('pagehide', () => {
+  reset();
+  document.querySelectorAll('form')
+    .forEach(f => f.remove());
+});
+
+window.addEventListener('pageshow', e => {
+  if(e.persisted){
+    reset();
+    status(
+      '再開しました。アクセスキーを入力してください。'
+    );
+  }
+});
+
+document.addEventListener(
+  'visibilitychange', () => {
+    if(document.hidden && !sending){
+      stopCamera();
+      clearPhoto();
+      status(
+        '画面を離れたため撮影データを破棄しました。'
+      );
+    }
+  }
+);
+
+update();
+</script>
+</body>
+</html>
